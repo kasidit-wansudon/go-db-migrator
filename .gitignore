@@ -1,0 +1,4 @@
+/bin/
+migrator
+*.exe
+vendor/
