@@ -1,4 +1,5 @@
 /bin/
-migrator
 *.exe
+*.db
+*.db-journal
 vendor/

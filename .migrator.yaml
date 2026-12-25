@@ -1,3 +1,0 @@
-dsn: "${DATABASE_URL}"
-migrations_dir: "./migrations"
-table: "schema_migrations"
