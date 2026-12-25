@@ -1,109 +1,193 @@
 # go-db-migrator
 
-Schema migration CLI for MySQL. Version tracking, rollback, dry-run, and CI-friendly output.
-
-[![Go Version](https://img.shields.io/badge/Go-1.21+-blue)](https://golang.org)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-
-## Features
-
-- Up/down migration with version tracking
-- Dry-run mode: print SQL without executing
-- Rollback N steps
-- Auto-create migration files
-- CI-friendly: non-zero exit on pending migrations
-- Checksum verification: detect modified migration files
-
-## Installation
+A command that brings a database schema up to date from numbered SQL files, for
+MySQL, PostgreSQL and SQLite. It records what it has applied, notices when an
+applied file was edited later, and lets only one deployment at a time do the work.
 
 ```bash
-go install github.com/kasidit-wansudon/go-db-migrator/cmd/migrator@latest
+go install github.com/kasidit-wansudon/go-db-migrator/cmd/migrator@latest   # Go 1.26 or newer
 ```
 
-## CLI Commands
+## Try it
 
-```bash
-# Run all pending migrations
-migrator up --dsn "user:pass@tcp(host:3306)/dbname"
+The example needs no database server, it uses SQLite:
 
-# Rollback last N migrations
-migrator down --steps 2
+```console
+$ git clone https://github.com/kasidit-wansudon/go-db-migrator
+$ cd go-db-migrator/examples/shop
+$ migrator up
+001_create_products.up.sql  1ms
+002_create_orders.up.sql  1ms
+003_index_orders.up.sql  0s
+$ migrator down --steps 2 --dry-run
+-- 003_index_orders.down.sql (in a transaction)
+DROP INDEX orders_by_product;
 
-# Show migration status
-migrator status
+-- 002_create_orders.down.sql (in a transaction)
+DROP TABLE orders; -- takes its trigger along
 
-# Create new migration file
-migrator create add_users_index
-
-# Dry-run: show SQL without executing
-migrator up --dry-run
-
-# Validate checksums only
-migrator verify
+$ migrator down
+003_index_orders.down.sql  1ms
+$ migrator status
+001_create_products  applied  2026-12-25 07:30:12
+002_create_orders    applied  2026-12-25 07:30:12
+003_index_orders     pending  
 ```
 
-## Migration File Format
+## Commands
 
-```
-migrations/
-├── 001_create_users.up.sql
-├── 001_create_users.down.sql
-├── 002_add_orders.up.sql
-└── 002_add_orders.down.sql
-```
+| | |
+|---|---|
+| `up` | Apply everything pending. `--dry-run` prints the SQL instead. |
+| `down` | Undo the last migration, or `--steps N`. Also with `--dry-run`. |
+| `status` | List all migrations, with `--json` for programs. Times are those of the database. |
+| `verify` | Check that what was applied is complete and unchanged. |
+| `create <name>` | Create the next pair of files. `--timestamp` uses the time instead of a number. |
+| `resolve <version>` | Say how a failed migration ended, see [below](#when-a-migration-fails). |
 
-```sql
--- 001_create_users.up.sql
-CREATE TABLE users (
-    id         INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-    email      VARCHAR(255) NOT NULL UNIQUE,
-    name       VARCHAR(100) NOT NULL,
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-) ENGINE=InnoDB;
+Exit codes are made for pipelines:
 
--- 001_create_users.down.sql
-DROP TABLE IF EXISTS users;
-```
+| | |
+|---|---|
+| 0 | Done. For `status`: nothing is pending. |
+| 1 | An error: no connection, wrong SQL, wrong flags. |
+| 2 | `status` only: migrations are pending. |
+| 3 | A person has to look: an applied migration was changed, its file is missing, or it did not finish. |
 
-## Tracking Table
+## Configuration
 
-```sql
--- Auto-created by migrator
-CREATE TABLE schema_migrations (
-    version     VARCHAR(20)  NOT NULL PRIMARY KEY,
-    name        VARCHAR(200) NOT NULL,
-    checksum    VARCHAR(64)  NOT NULL,
-    applied_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
-) ENGINE=InnoDB;
-```
-
-## Configuration File
+`.migrator.yaml` in the current directory, all of it optional:
 
 ```yaml
-# .migrator.yaml
 dsn: "${DATABASE_URL}"
 migrations_dir: "./migrations"
 table: "schema_migrations"
 ```
 
-## Project Structure
+Flags (`--dsn`, `--dir`, `--table`, `--config`) come before the file. Without a `dsn`
+in either, `DATABASE_URL` is used. Avoid `--dsn` with a password: other users of the
+machine can see arguments.
+
+| Database | DSN |
+|---|---|
+| MySQL | `user:password@tcp(host:3306)/dbname` |
+| PostgreSQL | `postgres://user:password@host:5432/dbname` |
+| SQLite | `sqlite:path/to/file.db` |
+
+## Files
 
 ```
-go-db-migrator/
-├── cmd/migrator/main.go    # CLI entry point (Cobra)
-├── migrator/
-│   ├── migrator.go         # Core migration runner
-│   ├── parser.go           # SQL file parser
-│   └── tracker.go          # schema_migrations management
-├── driver/mysql.go         # MySQL driver adapter
-└── migrations/             # Example migration files
+migrations/
+├── 001_create_users.up.sql
+├── 001_create_users.down.sql     optional; without it, there is no way back
+└── 002_add_orders.up.sql
 ```
 
-## Related Projects
+Versions are numbers, so `10` comes after `9`. All files are read before the
+first one runs: a duplicate number, an unclosed quote or an empty file stops
+everything while nothing has happened yet.
 
-- [mysql-schema-diff](https://github.com/kasidit-wansudon/mysql-schema-diff) — compare schemas
-- [oak-cli](https://github.com/kasidit-wansudon/oak-cli) — `oak db migrate`
+A file can hold many statements. Semicolons inside strings, comments, `$$` bodies and
+SQLite triggers are understood. MySQL routines with a `BEGIN` body need `DELIMITER`, as
+in the `mysql` client:
 
-## License
+```sql
+DELIMITER $$
+CREATE TRIGGER orders_stock AFTER INSERT ON orders FOR EACH ROW
+BEGIN
+    UPDATE products SET stock = stock - NEW.quantity WHERE id = NEW.product_id;
+END$$
+DELIMITER ;
+```
 
-MIT
+## When a migration fails
+
+**PostgreSQL and SQLite** run each file in a transaction together with its entry in the
+history. After a failure the file has left no trace; correct it and run `up` again.
+
+Some statements refuse that, such as `CREATE INDEX CONCURRENTLY`. Begin such a file with
+
+```sql
+-- migrator:no-transaction
+```
+
+**MySQL** commits at every `CREATE` and `ALTER`, whatever one does. A file that fails at
+its third statement has done the first two. The same is true for files marked as above.
+The migrator therefore writes a mark before it starts, and after a failure or a crash
+refuses to continue:
+
+```
+migrator: 002_add_orders.up.sql:9: Error 1146 (42S02): Table 'shop.product' doesn't exist
+statement 2 of 3; the ones before it took effect and cannot be rolled back. Repair the
+database by hand, then tell the result: migrator resolve 002 --applied or --reverted
+```
+
+One statement per file makes this easy to repair.
+
+`resolve` is also the way to accept an applied file that was edited on purpose. It
+corrects the history and never runs SQL of yours.
+
+## Several at once
+
+If ten replicas run `migrator up` while starting, one works and the others wait
+(`--lock-timeout`, 30 seconds by default), then find nothing left to do. The lock is
+`GET_LOCK` in MySQL and an advisory lock in PostgreSQL. Both vanish with the connection, so a
+killed process leaves none behind. SQLite relies on its own write lock.
+
+A migration older than the newest applied one, typical after merging branches, is
+refused until you say `--allow-late`.
+
+## As a library
+
+```go
+//go:embed migrations/*.sql
+var files embed.FS
+
+func migrate(ctx context.Context, db *sql.DB) error {
+	dir, err := fs.Sub(files, "migrations")
+	if err != nil {
+		return err
+	}
+	list, err := migrator.Load(dir, migrator.Postgres)
+	if err != nil {
+		return err
+	}
+	m, err := migrator.New(db, migrator.Postgres, list, "schema_migrations")
+	if err != nil {
+		return err
+	}
+	_, err = m.Up(ctx)
+	return err
+}
+```
+
+With SQLite, open the database with `_txlock=immediate` and a `busy_timeout`, as
+[database.go](cmd/migrator/database.go) does.
+
+## Limits
+
+- SQL files only: no migrations in Go, no commands of `psql` such as `\connect`, no
+  `COPY ... FROM STDIN`.
+- It does not compare schemas and does not write the down file for you.
+- Through PgBouncer in transaction mode advisory locks do not work. Connect to
+  PostgreSQL directly.
+- A dry run prints the files. It does not check them against the database.
+
+## Tests
+
+```bash
+go test -race ./...
+```
+
+This runs against SQLite and checks how files are split for all three databases. The same
+tests for failures, locks and interrupts run against real servers if you name
+databases for it. **Everything in them is dropped.** Last run with MySQL 9.6 and
+PostgreSQL 14:
+
+```bash
+MIGRATOR_TEST_MYSQL_DSN='root@tcp(127.0.0.1:3306)/migrator_test' \
+MIGRATOR_TEST_POSTGRES_DSN='postgres://postgres@127.0.0.1:5432/migrator_test' \
+go test -race ./migrator
+```
+
+MIT, see [LICENSE](LICENSE).
