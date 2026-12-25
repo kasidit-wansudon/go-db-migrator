@@ -45,10 +45,7 @@ func open(dsn string, d *migrator.Dialect) (*sql.DB, error) {
 		}
 		return stdlib.OpenDB(*cfg), nil
 	case migrator.SQLite:
-		file := strings.TrimPrefix(dsn, "sqlite:")
-		if strings.HasPrefix(file, "//") {
-			file = file[2:]
-		}
+		file := sqliteFile(dsn)
 		if file == "" || strings.Contains(file, ":memory:") {
 			return nil, errors.New("sqlite: needs a file")
 		}
@@ -66,11 +63,14 @@ func open(dsn string, d *migrator.Dialect) (*sql.DB, error) {
 	return sql.OpenDB(connector), nil
 }
 
+func sqliteFile(dsn string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(dsn, "sqlite:"), "//")
+}
+
 // mustExist prevents SQLite from creating an empty file for a question like
 // "migrator status", which is nearly always a wrong path.
 func mustExist(dsn string) error {
-	file := strings.TrimPrefix(strings.TrimPrefix(dsn, "sqlite:"), "//")
-	if _, err := os.Stat(file); err != nil {
+	if _, err := os.Stat(sqliteFile(dsn)); err != nil {
 		return fmt.Errorf("sqlite: %w", err)
 	}
 	return nil
