@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
@@ -36,7 +37,7 @@ func dialectOf(dsn string) (*migrator.Dialect, error) {
 }
 
 // open does not repeat the DSN in errors, since it contains a password.
-func open(dsn string, d *migrator.Dialect) (*sql.DB, error) {
+func open(dsn string, d *migrator.Dialect, lockTimeout time.Duration) (*sql.DB, error) {
 	switch d {
 	case migrator.Postgres:
 		cfg, err := pgx.ParseConfig(dsn)
@@ -50,7 +51,7 @@ func open(dsn string, d *migrator.Dialect) (*sql.DB, error) {
 			return nil, errors.New("sqlite: needs a file")
 		}
 		return sql.Open("sqlite", "file:"+(&url.URL{Path: file}).EscapedPath()+
-			"?_txlock=immediate&_pragma=busy_timeout(30000)")
+			fmt.Sprintf("?_txlock=immediate&_pragma=busy_timeout(%d)", lockTimeout.Milliseconds()))
 	}
 	cfg, err := mysql.ParseDSN(strings.TrimPrefix(dsn, "mysql://"))
 	if err != nil || cfg.DBName == "" {

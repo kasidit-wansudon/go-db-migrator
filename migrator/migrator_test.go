@@ -312,6 +312,113 @@ func TestNoTransaction(t *testing.T) {
 	})
 }
 
+func TestRenumberedFilesAreTheSame(t *testing.T) {
+	eachDatabase(t, func(t target) {
+		if _, err := t.migrator(files("1_a.up.sql", "CREATE TABLE a (id INT)")).Up(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		m := t.migrator(files("001_a.up.sql", "CREATE TABLE a (id INT)", "001_a.down.sql", "DROP TABLE a"))
+		if n, err := m.Down(t.Context(), 1); n != 1 || err != nil || t.count("a") != -1 {
+			t.Errorf("Down: %d, %v", n, err)
+		}
+	})
+}
+
+func TestDownStopsAtAnyUnfinishedMigration(t *testing.T) {
+	eachDatabase(t, func(t target) {
+		m := t.migrator(three())
+		m.Up(t.Context())
+		if _, err := t.db.Exec("UPDATE schema_migrations SET dirty = 1 WHERE version = '1'"); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := m.Down(t.Context(), 1); n != 0 || !errors.Is(err, ErrNeedsAttention) || t.count("c") != 0 {
+			t.Errorf("Down: %d, %v", n, err)
+		}
+	})
+}
+
+// Without its lock the migrator might not be alone any more.
+func TestLostLockEndsTheRun(t *testing.T) {
+	eachDatabase(t, func(t target) {
+		if t.dialect == SQLite {
+			t.Skip("has no lock beyond the transaction")
+		}
+		m := t.migrator(three())
+		m.Progress = func(string, time.Duration) {
+			var id int
+			find, kill := "SELECT pid FROM pg_locks WHERE locktype = 'advisory'", "SELECT pg_terminate_backend(%d)"
+			if t.dialect == MySQL {
+				find, kill = "SELECT owner_thread_id FROM performance_schema.metadata_locks WHERE object_type = 'USER LEVEL LOCK'", "KILL %d"
+				find = "SELECT processlist_id FROM performance_schema.threads WHERE thread_id = (" + find + ")"
+			}
+			if err := t.db.QueryRow(find).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := t.db.Exec(fmt.Sprintf(kill, id)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n, err := m.Up(t.Context()); n != 1 || err == nil || !strings.Contains(err.Error(), "holds the lock") {
+			t.Errorf("Up: %d, %v", n, err)
+		}
+		t.expect(m, "1 applied, 2 pending, 3 pending")
+	})
+}
+
+// A file that ends in the middle of its own transaction would be recorded and
+// then lost with the connection.
+func TestForgottenCommit(t *testing.T) {
+	eachDatabase(t, func(t target) {
+		scripts := []string{"BEGIN; INSERT INTO a VALUES (1)"}
+		if t.dialect == MySQL {
+			scripts = append(scripts, "SET autocommit = 0; INSERT INTO a VALUES (2)")
+		}
+		f := files("1_a.up.sql", "CREATE TABLE a (id INT)")
+		for i, sql := range scripts {
+			f[fmt.Sprintf("%d_x.up.sql", i+2)] = &fstest.MapFile{Data: []byte("-- migrator:no-transaction\n" + sql)}
+		}
+		m := t.migrator(f)
+		if n, err := m.Up(t.Context()); n != len(f) || err != nil {
+			t.Fatalf("Up: %d, %v", n, err)
+		}
+		if t.count("a") != len(scripts) || strings.Contains(t.states(m), "dirty") {
+			t.Errorf("%d of %d rows, status %s", t.count("a"), len(scripts), t.states(m))
+		}
+	})
+}
+
+func TestFailingCommitNamesTheFile(t *testing.T) {
+	eachDatabase(t, func(t target) {
+		if t.dialect != Postgres {
+			t.Skip("MySQL has no transaction around a file, SQLite checks foreign keys only when asked to")
+		}
+		m := t.migrator(files("1_a.up.sql", `CREATE TABLE a (id INT PRIMARY KEY);
+CREATE TABLE b (a INT REFERENCES a (id) DEFERRABLE INITIALLY DEFERRED);
+INSERT INTO b VALUES (7);`))
+		if n, err := m.Up(t.Context()); n != 0 || err == nil || !strings.Contains(err.Error(), "1_a.up.sql: commit: ") {
+			t.Errorf("Up: %d, %v", n, err)
+		}
+		t.expect(m, "1 pending")
+	})
+}
+
+func TestOneConnectionIsNotEnough(t *testing.T) {
+	eachDatabase(t, func(t target) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		m := t.migrator(three())
+		m.db.SetMaxOpenConns(1)
+		_, err := m.Up(ctx)
+		if t.dialect == SQLite {
+			if err != nil {
+				t.Errorf("SQLite holds no lock and needs only one: %v", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "two connections") {
+			t.Errorf("want an explanation instead of a deadlock: %v", err)
+		}
+	})
+}
+
 func TestSettingsEndWithTheMigration(t *testing.T) {
 	eachDatabase(t, func(t target) {
 		set := map[*Dialect][2]string{

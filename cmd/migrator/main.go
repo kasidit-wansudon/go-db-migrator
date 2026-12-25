@@ -143,7 +143,7 @@ func (o *options) with(cmd *cobra.Command, creating bool, f func(context.Context
 		return fmt.Errorf("no migrations in %s", o.dir) // a wrong path must not look like success
 	}
 	var db *sql.DB
-	if db, err = open(o.dsn, d); err != nil {
+	if db, err = open(o.dsn, d, o.lockTimeout); err != nil {
 		return err
 	}
 	defer db.Close()

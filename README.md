@@ -52,7 +52,7 @@ Exit codes are made for pipelines:
 | 0 | Done. For `status`: nothing is pending. |
 | 1 | An error: no connection, wrong SQL, wrong flags. |
 | 2 | `status` only: migrations are pending. |
-| 3 | A person has to look: an applied migration was changed, its file is missing, or it did not finish. |
+| 3 | A person has to look: an applied migration was changed, its file is missing, or it did not finish. For `up` also: a pending one is [older than the newest applied one](#several-at-once). |
 
 ## Configuration
 
@@ -111,6 +111,8 @@ Some statements refuse that, such as `CREATE INDEX CONCURRENTLY`. Begin such a f
 -- migrator:no-transaction
 ```
 
+It may contain its own `BEGIN` and `COMMIT`; a transaction it leaves open is committed.
+
 **MySQL** commits at every `CREATE` and `ALTER`, whatever one does. A file that fails at
 its third statement has done the first two. The same is true for files marked as above.
 The migrator therefore writes a mark before it starts, and after a failure or a crash
@@ -132,7 +134,9 @@ corrects the history and never runs SQL of yours.
 If ten replicas run `migrator up` while starting, one works and the others wait
 (`--lock-timeout`, 30 seconds by default), then find nothing left to do. The lock is
 `GET_LOCK` in MySQL and an advisory lock in PostgreSQL. Both vanish with the connection, so a
-killed process leaves none behind. SQLite relies on its own write lock.
+killed process leaves none behind. SQLite relies on its own write lock, one file at a
+time; a file marked `no-transaction` that another process is just running stops the
+second one with exit code 3.
 
 A migration older than the newest applied one, typical after merging branches, is
 refused until you say `--allow-late`.
@@ -161,7 +165,7 @@ func migrate(ctx context.Context, db *sql.DB) error {
 }
 ```
 
-With SQLite, open the database with `_txlock=immediate` and a `busy_timeout`, as
+With MySQL and PostgreSQL the pool must allow two connections: one holds the lock. With SQLite, open the database with `_txlock=immediate` and a `busy_timeout`, as
 [database.go](cmd/migrator/database.go) does.
 
 ## Limits

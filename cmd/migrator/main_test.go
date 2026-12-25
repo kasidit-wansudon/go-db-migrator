@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kasidit-wansudon/go-db-migrator/migrator"
 )
@@ -72,6 +73,25 @@ func TestLifeOfASchema(t *testing.T) {
 	expect(t, "up", 0, "002_create_orders.up.sql")
 }
 
+func TestLockTimeoutOfSQLite(t *testing.T) {
+	shop(t)
+	db, err := open("sqlite:shop.db", migrator.SQLite, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, err := db.Begin() // IMMEDIATE: this program is writing
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	start := time.Now()
+	expect(t, "up --lock-timeout 200ms", exitError, "locked")
+	if d := time.Since(start); d < 200*time.Millisecond || d > 5*time.Second {
+		t.Errorf("waited %v", d)
+	}
+}
+
 func TestCreate(t *testing.T) {
 	shop(t)
 	expect(t, "create add_users_index", 0, "migrations/004_add_users_index.up.sql\nmigrations/004_add_users_index.down.sql\n")
@@ -125,7 +145,7 @@ func TestDSN(t *testing.T) {
 			t.Errorf("%s: %v, %v", dsn, d, err)
 			continue
 		}
-		db, err := open(dsn, d)
+		db, err := open(dsn, d, time.Second)
 		if err != nil {
 			t.Errorf("open %s: %v", dsn, err)
 			continue
@@ -138,7 +158,7 @@ func TestDSN(t *testing.T) {
 	} {
 		d, err := dialectOf(dsn)
 		if err == nil {
-			_, err = open(dsn, d)
+			_, err = open(dsn, d, time.Second)
 		}
 		if err == nil || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("%q: %v", dsn, err)

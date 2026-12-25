@@ -208,7 +208,7 @@ func (s *splitter) finish(end int) error {
 	if s.dialect == MySQL && s.delim == ";" && isRoutine(words) {
 		return s.errorf(start, "a body with BEGIN needs DELIMITER, as in the mysql client")
 	}
-	if s.inTx && len(words) > 0 && slices.Contains([]string{"BEGIN", "START", "COMMIT", "ROLLBACK", "END"}, words[0]) {
+	if s.inTx && len(words) > 0 && slices.Contains([]string{"BEGIN", "START", "COMMIT", "ROLLBACK", "END", "ABORT"}, words[0]) {
 		return s.errorf(start, "%w", errOwnTransaction)
 	}
 	s.results = append(s.results, statement{sql: strings.TrimSpace(s.src[start:end]), line: s.line(start)})

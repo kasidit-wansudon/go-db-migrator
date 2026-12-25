@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -264,6 +265,9 @@ func (m *Migrator) Down(ctx context.Context, steps int) (int, error) {
 }
 
 func (m *Migrator) lock(ctx context.Context) (*sql.Conn, func(), error) {
+	if m.dialect.tryLock != nil && m.db.Stats().MaxOpenConnections == 1 {
+		return nil, nil, errors.New("the lock and the work need two connections, but the pool allows one (SetMaxOpenConns)")
+	}
 	if err := m.findSchema(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -349,7 +353,10 @@ func (m *Migrator) applyInTransaction(ctx context.Context, c *sql.Conn, s Status
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil { // deferred constraints are checked here
+		return fmt.Errorf("%s: commit: %w\neverything in this file was rolled back", script.File, err)
+	}
+	return nil
 }
 
 // applyMarked is for statements that cannot be rolled back. It leaves a mark
@@ -380,7 +387,15 @@ func (m *Migrator) applyMarked(ctx context.Context, c *sql.Conn, s Status, scrip
 	} else {
 		_, err = c.ExecContext(ctx, m.sql.remove, s.Version)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// The file may have left a transaction open, or autocommit switched off. Then
+	// its work and our entry would vanish with the connection.
+	if _, err = c.ExecContext(ctx, "COMMIT"); err != nil && !strings.Contains(err.Error(), "no transaction is active") {
+		return fmt.Errorf("%s: commit: %w", script.File, err)
+	}
+	return nil
 }
 
 // expect looks again, on the connection that is about to do the work.

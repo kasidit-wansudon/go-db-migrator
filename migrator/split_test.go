@@ -85,6 +85,7 @@ func TestSplitErrors(t *testing.T) {
 		{MySQL, "DELIMITER\na", "line 1: DELIMITER"},
 		{Postgres, "a;\nbegin; b; commit;", "line 2: the file already runs"},
 		{SQLite, "COMMIT", "no-transaction"},
+		{Postgres, "a; ABORT", "no-transaction"},
 	} {
 		if list, err := split(tt.src, tt.dialect, tt.dialect.transactional); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s %q: %v, %v; want %q", tt.dialect, tt.src, list, err, tt.want)
@@ -118,6 +119,9 @@ func TestLoad(t *testing.T) {
 	if unix[0].Up.Checksum != list[0].Up.Checksum {
 		t.Error("line ends change the checksum")
 	}
+	if bom, err := Load(files("001_a.up.sql", "\ufeffa\nb\n"), Postgres); err != nil || bom[0].Up.Checksum != unix[0].Up.Checksum {
+		t.Errorf("a byte order mark changes the file: %v", err)
+	}
 
 	for name, bad := range map[string]fstest.MapFS{
 		"name like":        files("001_a.sql", "a"),
@@ -149,6 +153,9 @@ func TestNextName(t *testing.T) {
 		if got, err := NextName(files(tt.existing, ""), "add it", tt.useTime, now); got != tt.want || err != nil {
 			t.Errorf("after %s: %s, %v; want %s", tt.existing, got, err, tt.want)
 		}
+	}
+	if got, _ := NextName(files("10_x.up.sql", "", "9_y.up.sql", ""), "z", false, now); got != "11_z" {
+		t.Errorf("after 9 and 10: %s", got)
 	}
 	if _, err := NextName(files(), "../x", false, now); err == nil {
 		t.Error("a path was accepted as a name")
